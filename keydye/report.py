@@ -120,7 +120,10 @@ def markdown(result, allowed_hosts=()):
 def _in_repository(file):
     """The path that GitHub knows. The build may run in a folder of the repository."""
     here, top = os.path.realpath("."), os.path.realpath(os.environ.get("GITHUB_WORKSPACE") or ".")
-    path = os.path.relpath(os.path.join(here, file), top).replace(os.sep, "/")
+    try:
+        path = os.path.relpath(os.path.join(here, file), top).replace(os.sep, "/")
+    except ValueError:  # on Windows they can be on different drives
+        path = "../"
     return file.replace(os.sep, "/") if path.startswith("../") else path
 
 
