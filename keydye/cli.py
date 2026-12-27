@@ -49,7 +49,8 @@ def dyes_from(options):
     for name in wanted:
         if not name or name[0].isdigit() or set(name) - set(NAME):
             raise ValueError(f"{name!r} is not a name for a variable")
-    return [Dye(name, template, name in options.public) for name, template in wanted.items() if name not in options.keep]
+    return [Dye(name, template, name in options.public) for name, template in wanted.items()
+            if name not in options.keep]
 
 
 def main(arguments=None, shell_command=None):

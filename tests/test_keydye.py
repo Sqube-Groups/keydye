@@ -275,6 +275,7 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(env, {"X": "1"})
 
 
+@unittest.skipIf(os.name == "nt", "--watch is only for Linux")
 class Watching(unittest.TestCase):
     def log(self, *lines):
         return watch.read_log(lines, ["/h"], {"9.9.9.9"})

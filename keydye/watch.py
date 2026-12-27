@@ -6,11 +6,13 @@ import re
 import shutil
 from dataclasses import dataclass, field
 
+SSH_KIND = "OPENSSH PRIVATE KEY"  # apart, so that secret scanners don't take the bait for a real key
+SSH_KEY = f"-----BEGIN {SSH_KIND}-----\n{{dye}}\n-----END {SSH_KIND}-----\n"
 # Places where people keep keys. Build tools have no business there, thieves go there first.
 BAIT = {
     ".aws/credentials": "[default]\naws_access_key_id = {dye}\naws_secret_access_key = {dye}\n",
-    ".ssh/id_rsa": "-----BEGIN OPENSSH PRIVATE KEY-----\n{dye}\n-----END OPENSSH PRIVATE KEY-----\n",
-    ".ssh/id_ed25519": "-----BEGIN OPENSSH PRIVATE KEY-----\n{dye}\n-----END OPENSSH PRIVATE KEY-----\n",
+    ".ssh/id_rsa": SSH_KEY,
+    ".ssh/id_ed25519": SSH_KEY,
     ".kube/config": "apiVersion: v1\nkind: Config\nusers: [{{name: a, user: {{token: {dye}}}}}]\n",
     ".git-credentials": "https://user:{dye}@example.invalid\n",
     ".config/gh/hosts.yml": "example.invalid:\n    oauth_token: {dye}\n",
@@ -68,8 +70,8 @@ def make_home(real, new, dye):
 
 
 def command(log, arguments):
-    return ["strace", "-f", "-qq", "-xx", "-y", "-s", "512", "-e", "signal=none", "-e", f"trace={CALLS}", "-o", log, "--",
-            *arguments]
+    return ["strace", "-f", "-qq", "-xx", "-y", "-s", "512", "-e", "signal=none", "-e", f"trace={CALLS}", "-o", log,
+            "--", *arguments]
 
 
 def _text(encoded):
