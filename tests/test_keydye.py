@@ -269,6 +269,32 @@ class CommandLine(unittest.TestCase):
     def test_unknown_command(self):
         self.assertEqual(self.run_main("--secret", "A", "--", "no-such-program-here")[0], 2)
 
+    def test_sarif_has_one_stable_alert_per_key(self):
+        def alerts(name):
+            with tempfile.TemporaryDirectory() as folder:
+                here = os.getcwd()
+                os.chdir(folder)
+                try:
+                    code = f"import os; [open(n, 'w').write(os.environ['K']) for n in ('{name}', 'z.js')]"
+                    self.assertEqual(self.run_main("--secret=K", "--sarif=a", "--quiet", "--", sys.executable, "-c",
+                                                   code)[0], 1)
+                    with open("a") as file:
+                        return json.load(file)["runs"][0]["results"]
+                finally:
+                    os.chdir(here)
+        first, second = alerts("a1 b.js"), alerts("a2.js")
+        self.assertEqual((len(first), len(second)), (1, 1))
+        self.assertEqual(first[0]["partialFingerprints"], second[0]["partialFingerprints"])
+        self.assertEqual(first[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], "a1%20b.js")
+
+    def test_failed_build_does_not_close_alerts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "a.sarif")
+            with open(path, "w") as file:
+                file.write("from the build")
+            self.run_main("--secret=K", f"--sarif={path}", "--quiet", "--", sys.executable, "-c", "raise SystemExit(1)")
+            self.assertFalse(os.path.exists(path))
+
     def test_action_inputs_stay_plain_text(self):
         env = {"KEYDYE_SECRETS": "A\n\n B={dye}; rm -rf / \n", "KEYDYE_WATCH": "false", "KEYDYE_TIMEOUT": "5", "X": "1"}
         self.assertEqual(action.arguments(env), ["--secret=A", "--secret=B={dye}; rm -rf /", "--timeout=5"])

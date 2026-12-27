@@ -1,10 +1,23 @@
 """Turns a result into text, a GitHub summary and JSON. File names come from untrusted builds, so they are cleaned."""
 
 import fnmatch
+import hashlib
 import json
+import os
 import re
+import urllib.parse
 
+from . import __version__
 from .run import OUTPUT
+
+
+HELP = {
+    "Leaked key": "A fake key came out of the build, so a real one would too. Keep it out of the files, or give the "
+                  "value to the program when it runs. If a real key was already published, revoke it first.",
+    "Key file opened": "A program opened a file where people keep keys. Find out which package started it.",
+    "Other program read": "A program read the memory or variables of another one. Find out which package started it.",
+    "Unknown address": "The build contacted an address that is not on your list. Find out which package did it.",
+}
 
 
 def clean(text, limit=300):
@@ -83,7 +96,7 @@ def github(result, allowed_hosts=()):
     """Workflow commands that show every problem next to its file."""
     lines = []
     for title, sentence, file, line in problems(result, allowed_hosts)[:50]:
-        where = f"file={_command(file)}," if file else ""
+        where = f"file={_command(_in_repository(file))}," if file else ""
         where += f"line={line}," if file and line else ""
         lines.append(f"::error {where}title={_command(title)}::{clean(sentence).replace('%', '%25')}")
     return "\n".join(lines)
@@ -102,6 +115,55 @@ def markdown(result, allowed_hosts=()):
     if result.not_checked:
         lines += ["", f"{len(result.not_checked)} files could not be checked. The log lists them."]
     return "\n".join(lines) + "\n"
+
+
+def _in_repository(file):
+    """The path that GitHub knows. The build may run in a folder of the repository."""
+    here, top = os.path.realpath("."), os.path.realpath(os.environ.get("GITHUB_WORKSPACE") or ".")
+    path = os.path.relpath(os.path.join(here, file), top).replace(os.sep, "/")
+    return file.replace(os.sep, "/") if path.startswith("../") else path
+
+
+def as_sarif(result, allowed_hosts=()):
+    """For the alerts in the Security tab of GitHub. One alert per key, however many files it is in."""
+    # An alert needs a file. When there is none, it is the workflow that started keydye.
+    workflow = re.search(r"\.github/workflows/[^@]+", os.environ.get("GITHUB_WORKFLOW_REF", ""))
+    workflow = workflow.group() if workflow else "build"
+    alerts = {}
+    for leak in result.leaks:
+        if not leak.allowed:
+            alerts.setdefault(("Leaked key", leak.name), []).append(leak)
+    results = []
+    for (title, name), leaks in alerts.items():
+        places = "; ".join(f"{leak.form} in {place(leak)}" for leak in leaks[:10])
+        more = f"; and {len(leaks) - 10} more" if len(leaks) > 10 else ""
+        first = re.split(r" > | \(", leaks[0].place)[0]
+        file = workflow if first == OUTPUT or first.startswith("image ") or first == "the project" \
+            else _in_repository(first)
+        line = leaks[0].line if file != workflow and first == leaks[0].place else 0
+        results.append((title, name, f"{name} comes out of the build: {clean(places, 2000)}{more}", file, line))
+    results += [(title, sentence, sentence, workflow, 0) for title, sentence, _, _ in problems(result, allowed_hosts)
+                if title != "Leaked key"]
+    rules = sorted({title for title, *_ in results})
+    return json.dumps({
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "keydye", "version": __version__, "informationUri": "https://github.com/Sqube-Groups/keydye",
+                "rules": [{"id": rule.lower().replace(" ", "-"), "shortDescription": {"text": rule},
+                           "help": {"text": HELP[rule]}, "defaultConfiguration": {"level": "error"},
+                           "properties": {"tags": ["security"], "security-severity": "9.0"}} for rule in rules]}},
+            "results": [{
+                "ruleId": title.lower().replace(" ", "-"), "level": "error", "message": {"text": clean(text, 3000)},
+                "locations": [{"physicalLocation": {
+                    "artifactLocation": {"uri": urllib.parse.quote(clean(file))}, "region": {"startLine": line or 1}}}],
+                # Built files often get a new name each time. The alert must stay the same one.
+                "partialFingerprints": {
+                    "primaryLocationLineHash": hashlib.sha256(f"{title}:{key}".encode()).hexdigest()},
+            } for title, key, text, file, line in results],
+        }],
+    }, indent=2) + "\n"
 
 
 def as_json(result, allowed_hosts=()):

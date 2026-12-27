@@ -35,6 +35,15 @@ jobs:
         env:
           KEYDYE_DOCKER_TEST: ${{ runner.os == 'Linux' && '1' || '' }}
 
+  languages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Clean and leaky builds in every language
+        run: for language in c dotnet go java node php python ruby rust; do tests/languages.sh "$language"; done
+
   action:
     strategy:
       fail-fast: false

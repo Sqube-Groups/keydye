@@ -19,6 +19,8 @@ def arguments(env):
                 result.append(f"{option}={line.strip()}")
     if env.pop("KEYDYE_WATCH", "").strip().lower() == "true":
         result.append("--watch")
+    if sarif := env.pop("KEYDYE_SARIF", "").strip():
+        result.append(f"--sarif={sarif}")
     if minutes := env.pop("KEYDYE_TIMEOUT", "").strip():
         result.append(f"--timeout={minutes}")
     return result

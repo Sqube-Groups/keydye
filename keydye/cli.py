@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import os
 import secrets
 import sys
@@ -31,6 +32,7 @@ def parser():
                    help="with --watch: stop when the build contacts anything else. *.npmjs.org works too")
     p.add_argument("--timeout", type=float, metavar="MINUTES", help="stop the build after this time")
     p.add_argument("--json", metavar="FILE", help="write the result as JSON")
+    p.add_argument("--sarif", metavar="FILE", help="write the problems as SARIF, for alerts on GitHub")
     p.add_argument("--quiet", action="store_true", help="don't show what the build prints")
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("command", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
@@ -96,6 +98,13 @@ def main(arguments=None, shell_command=None):
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
                 file.write(report.markdown(result, options.allow_host))
+    if options.sarif:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(options.sarif)  # maybe an old one, or one that the build put there
+        # A build that failed says nothing about old alerts. An empty file would close them.
+        if not result.code or report.problems(result, options.allow_host):
+            with open(options.sarif, "w", encoding="utf-8") as file:
+                file.write(report.as_sarif(result, options.allow_host))
     if options.json:
         with open(options.json, "w", encoding="utf-8") as file:
             file.write(report.as_json(result, options.allow_host))
