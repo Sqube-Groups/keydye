@@ -1,0 +1,59 @@
+name: keydye
+description: Runs your build with fake keys and shows where they come out, before the real ones do.
+author: Sqube
+branding: {icon: droplet, color: purple}
+inputs:
+  run:
+    description: The command that builds your project, for example npm run build
+    required: true
+  secrets:
+    description: Names of the keys your build uses, one per line. Only names, never values
+  env-files:
+    description: Files such as .env.example with more names, one per line
+  public:
+    description: Names of values that everybody may see, one per line
+  keep:
+    description: Variables that keep their real value, one per line
+  out:
+    description: Search only these files or folders, one per line. Default is everything the build changed
+  ignore:
+    description: Paths to leave out, one per line
+  images:
+    description: Docker images to search too, one per line
+  watch:
+    description: Linux only. Also stop when the build looks for key files or reads other programs
+    default: "false"
+  allow-hosts:
+    description: With watch, stop when the build contacts anything else. One per line
+  timeout:
+    description: Stop the build after this many minutes
+    default: "30"
+  working-directory:
+    description: Where to run the command
+    default: "."
+runs:
+  using: composite
+  steps:
+    - name: Get strace
+      if: inputs.watch == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+    - name: Build with fake keys
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        KEYDYE_RUN: ${{ inputs.run }}
+        KEYDYE_SECRETS: ${{ inputs.secrets }}
+        KEYDYE_ENV_FILES: ${{ inputs.env-files }}
+        KEYDYE_PUBLIC: ${{ inputs.public }}
+        KEYDYE_KEEP: ${{ inputs.keep }}
+        KEYDYE_OUT: ${{ inputs.out }}
+        KEYDYE_IGNORE: ${{ inputs.ignore }}
+        KEYDYE_IMAGES: ${{ inputs.images }}
+        KEYDYE_WATCH: ${{ inputs.watch }}
+        KEYDYE_ALLOW_HOSTS: ${{ inputs.allow-hosts }}
+        KEYDYE_TIMEOUT: ${{ inputs.timeout }}
+      # -I: files of the project can't take the place of Python's own modules
+      run: |
+        python=$(command -v python3 || command -v python)
+        "$python" -I "$GITHUB_ACTION_PATH/action.py"

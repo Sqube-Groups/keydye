@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "keydye"
+description = "Runs a build with fake keys and shows where they come out."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+authors = [{name = "Sqube", email = "hello@sqube.in"}]
+dynamic = ["version"]
+urls = {Source = "https://github.com/Sqube-Groups/keydye"}
+scripts = {keydye = "keydye.cli:main"}
+
+[tool.setuptools]
+packages = ["keydye"]
+dynamic = {version = {attr = "keydye.__version__"}}
