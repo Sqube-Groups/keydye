@@ -69,9 +69,10 @@ def make_home(real, new, dye):
                 os.symlink(os.path.join(config, name), os.path.join(new, ".config", name))
 
 
-def command(log, arguments):
+def command(log, done, arguments):
+    """`done` gets the exit code of the build. strace itself would wait for programs that are left running."""
     return ["strace", "-f", "-qq", "-xx", "-y", "-s", "512", "-e", "signal=none", "-e", f"trace={CALLS}", "-o", log,
-            "--", *arguments]
+            "--", "sh", "-c", '"$@"; echo $? >"$0"', done, *arguments]
 
 
 def _text(encoded):

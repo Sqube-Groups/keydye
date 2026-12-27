@@ -16,6 +16,9 @@ HELP = {
                   "value to the program when it runs. If a real key was already published, revoke it first.",
     "Key file opened": "A program opened a file where people keep keys. Find out which package started it.",
     "Other program read": "A program read the memory or variables of another one. Find out which package started it.",
+    "Later steps changed": "The build wrote to a file that gives instructions to the next steps of the workflow. "
+                           "keydye put it back. Find out which package did it.",
+    "Not checked": "This file could not be searched, and you asked keydye to be strict.",
     "Unknown address": "The build contacted an address that is not on your list. Find out which package did it.",
 }
 
@@ -44,10 +47,14 @@ def unknown_hosts(result, allowed_hosts):
 def problems(result, allowed_hosts=()):
     """One (title, sentence, file, line) for everything that must not happen."""
     found = []
+    if result.strict:
+        found += [("Not checked", f"{name}, {why}", "", 0) for name, why in result.not_checked]
     for leak in result.leaks:
         if not leak.allowed:
             file = "" if leak.place == OUTPUT or " > " in leak.place or " (" in leak.place else leak.place
             found.append(("Leaked key", f"{leak.name} comes out {leak.form} in {place(leak)}", file, leak.line))
+    for name in result.touched:
+        found.append(("Later steps changed", f"the build wrote to {name}, which was put back", "", 0))
     if result.seen:
         for name, who in sorted(result.seen.bait.items()):
             found.append(("Key file opened", f"{', '.join(sorted(who))} opened ~/{name}", "", 0))
@@ -85,6 +92,9 @@ def text(result, allowed_hosts=()):
         lines.append(f"  note  not checked: {clean(name)}, {clean(why)}")
     if len(result.not_checked) > 20:
         lines.append(f"  note  not checked: {len(result.not_checked) - 20} more")
+    if result.real and os.environ.get("GITHUB_ACTIONS") == "true":
+        lines.append(f"  note  this job holds real keys ({clean(', '.join(result.real))}). The build got fake "
+                     "ones, but a hostile one can still find them. Remove them from this job")
     if result.code:
         lines.append(f"  note  the build stopped with code {result.code}, so this result is not complete")
     lines.append(f"  {len(found)} problem{'' if len(found) == 1 else 's'}, {result.checked} files searched, "

@@ -30,6 +30,7 @@ def parser():
                    help="Linux: also stop when the build looks for key files or reads other programs")
     p.add_argument("--allow-host", action="append", default=[], metavar="HOST",
                    help="with --watch: stop when the build contacts anything else. *.npmjs.org works too")
+    p.add_argument("--strict", action="store_true", help="also stop when something could not be searched")
     p.add_argument("--timeout", type=float, metavar="MINUTES", help="stop the build after this time")
     p.add_argument("--json", metavar="FILE", help="write the result as JSON")
     p.add_argument("--sarif", metavar="FILE", help="write the problems as SARIF, for alerts on GitHub")
@@ -89,6 +90,7 @@ def main(arguments=None, shell_command=None):
     finally:
         if on_github:
             print(f"\n::{pause}::", flush=True)
+    result.strict = options.strict
     if not result.dyes:  # none named, and no key in the environment either
         print("keydye: no keys to follow. Name them with --secret or --env-file.", file=sys.stderr)
         return 2

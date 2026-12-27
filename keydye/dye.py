@@ -34,32 +34,35 @@ class Dye:
         self.allowed = allowed
 
     def needles(self):
-        """Yield (form, bytes) for every form of this key. The first match for a place wins."""
+        """Yield (form, bytes, folded) for every form of this key. The first match for a place wins.
+
+        Folded forms are searched in a lower case copy, so upper and lower case make no difference.
+        """
         raw = self.core.encode()
-        yield "as it is", raw
-        yield "reversed", raw[::-1]
-        yield "in lower case", raw.lower()
-        yield "in upper case", raw.upper()
-        yield "as UTF-16", self.core.encode("utf-16-le")
-        yield "as hex", raw.hex().encode()
-        yield "as hex", raw.hex().upper().encode()
-        yield "as JavaScript character codes", ",".join(str(b) for b in raw).encode()
-        yield "as JavaScript character codes", ", ".join(str(b) for b in raw).encode()
+        yield "as it is", raw, False
+        yield "reversed", raw[::-1], False
+        yield "in other letter case", raw.lower(), True
+        yield "as UTF-16", self.core.encode("utf-16-le")[:-1], False  # without the last zero it fits both byte orders
+        yield "as hex", raw.hex().encode(), True
+        for before, between in (("0x", ","), ("0x", ", "), ("\\x", ""), ("\\u00", ""), ("%", ""), ("", " "), ("", ":")):
+            yield "as hex", between.join(f"{before}{b:02x}" for b in raw).encode(), True
+        for between in (",", ", ", " "):
+            yield "as character codes", between.join(str(b) for b in raw).encode(), False
         # Base64 looks different depending on how many bytes stand before the key, so try all three.
         for before in range(3):
             whole = base64.b64encode(b"\0" * before + raw)
             start = -(-before * 8 // 6)
             end = (before + LENGTH) * 8 // 6
-            yield "as base64", whole[start:end]
+            yield "as base64", whole[start:end], False
             # Long base64 is often cut into lines. One half always stays whole.
             middle = (start + end) // 2
-            yield "as base64", whole[start:middle]
-            yield "as base64", whole[middle:end]
+            yield "as base64", whole[start:middle], False
+            yield "as base64", whole[middle:end], False
         for before in range(5):
             whole = base64.b32encode(b"\0" * before + raw)
-            yield "as base32", whole[-(-before * 8 // 5):(before + LENGTH) * 8 // 5]
-        yield "in part", raw[:PART]
-        yield "in part", raw[-PART:]
+            yield "as base32", whole[-(-before * 8 // 5):(before + LENGTH) * 8 // 5].lower(), True
+        yield "in part", raw[:PART], False
+        yield "in part", raw[-PART:], False
 
 
 def looks_sensitive(name):

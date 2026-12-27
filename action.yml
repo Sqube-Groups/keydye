@@ -25,6 +25,9 @@ inputs:
     default: "false"
   allow-hosts:
     description: With watch, stop when the build contacts anything else. One per line
+  strict:
+    description: Also stop when something could not be searched
+    default: "false"
   sarif:
     description: Write the problems to this file, for alerts in the Security tab
   timeout:
@@ -54,6 +57,7 @@ runs:
         KEYDYE_IMAGES: ${{ inputs.images }}
         KEYDYE_WATCH: ${{ inputs.watch }}
         KEYDYE_ALLOW_HOSTS: ${{ inputs.allow-hosts }}
+        KEYDYE_STRICT: ${{ inputs.strict }}
         KEYDYE_SARIF: ${{ inputs.sarif }}
         KEYDYE_TIMEOUT: ${{ inputs.timeout }}
       # -I: files of the project can't take the place of Python's own modules

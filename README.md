@@ -22,10 +22,19 @@ Secret scanners look for text that looks like a key. That works well for known k
 keydye made the key itself, so it knows exactly what to look for. It doesn't have to guess:
 
 - it finds passwords and other keys without a known shape
-- it finds a key that was reversed, cut, or written as base64, base32, hex, UTF-16 or character codes
-- it looks into zip, tar, gzip, bzip2 and xz files, also in each other, such as `.whl`, `.jar`, `.apk` and `.tgz`
+- it finds a key that was reversed, cut, or written as base64, base32, hex, UTF-16 or numbers
+- it looks into zip, tar, gzip, bzip2, xz, zlib and Debian packages, also in each other, such as `.whl`, `.jar`, `.apk` and `.tgz`
 - it looks into Docker images, with all layers and the history, where build arguments stay readable
 - it needs no real key, so it can also check pull requests from strangers
+
+The same with Docker. Build arguments stay readable in every image you publish:
+
+```console
+$ keydye --secret NPM_TOKEN --image shop:test -- docker build --build-arg NPM_TOKEN -t shop:test .
+
+keydye
+  LEAK  NPM_TOKEN comes out as it is in image shop:test > f5c350168f56....json, line 1
+```
 
 ## Works with every language
 
@@ -136,13 +145,14 @@ keydye --env-file .env.example -- npm run build
 | `--out PATH` | Searches only this file or folder. Default: everything the build changed |
 | `--ignore PATTERN` | Leaves out these paths. `node_modules`, `.venv`, `venv` and `.git/objects` are always left out |
 | `--image IMAGE` | Also searches this Docker image |
+| `--strict` | Also stops when something could not be searched |
 | `--watch` | Also looks for thieves, see below |
 | `--allow-host HOST` | With `--watch`: stops when the build contacts anything else |
 | `--keep NAME` | Gives the build the real value of this variable |
 | `--sarif FILE` | Writes the problems for the alerts on GitHub |
 | `--timeout MINUTES`, `--json FILE`, `--quiet` | As they say |
 
-Variables that already exist and have a name like `..._TOKEN`, `..._KEY` or `..._PASSWORD` also get a fake value. Your build never sees the real ones, unless you ask with `--keep`.
+Variables that already exist and have a name like `..._TOKEN`, `..._KEY` or `..._PASSWORD` also get a fake value. `--keep` gives the build the real value. Still, run keydye where no real keys are: a hostile build could find them in other programs.
 
 It ends with 0 when nothing came out, 1 when there is a problem, and 2 when the build failed or something could not start.
 
@@ -172,9 +182,22 @@ It needs `strace` and makes the build slower.
 - Only the key files named above are swapped, and only with `--watch`. Other files, such as `~/.npmrc`, stay readable for the build.
 - `sudo` doesn't work inside a build with `--watch`.
 - If your project folder has a real `.env` file, your build may read it. Use a fresh checkout.
-- Files packed with zstd, Brotli, 7-Zip, RAR or LZ4 can't be opened. keydye lists them, so you know.
+- It searches the project folder and the Docker images you name, not files that the build puts elsewhere.
+- Some formats, such as zstd, Brotli, 7-Zip, RAR and RPM, can't be opened. keydye lists them. With `--strict` it fails.
 - A build that checks its keys online fails with fake ones. Use `--keep` only for values that are no secret.
 - No result means "nothing found", not "safe".
+
+## Does it really work?
+
+We hid random keys in 24 ways that builds do: three kinds of keys (a password, a database address, a GitHub token) in eight places (JavaScript, a jar, gzip, base64, hex and others).
+
+| keydye | TruffleHog 3.101.0 | Gitleaks 8.30.1 |
+| --- | --- | --- |
+| **24 of 24** | 12 of 24 | 7 of 24 |
+
+Run it yourself with `python3 tests/compare.py`. Please read it for what it is: we chose the cases, and they show the gap that keydye fills. The other two can do what keydye can't: find real keys that are already in your code and history.
+
+For false alarms, we searched 252,026 files (4.8 GB) of ordinary programs with 10 fake keys. There were none. And 140,000 files broken on purpose didn't crash it.
 
 ## Similar tools
 

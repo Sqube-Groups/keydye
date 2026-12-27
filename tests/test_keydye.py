@@ -5,6 +5,7 @@ import io
 import json
 import lzma
 import os
+import random
 import subprocess
 import sys
 import tarfile
@@ -12,6 +13,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
@@ -22,7 +24,7 @@ import action  # noqa: E402
 from keydye import report, watch  # noqa: E402
 from keydye.cli import main  # noqa: E402
 from keydye.dye import Dye, looks_sensitive, names_in_env_file  # noqa: E402
-from keydye.run import Stop, build  # noqa: E402
+from keydye.run import Result, Stop, build  # noqa: E402
 from keydye.scan import CHUNK, Scanner, ignored  # noqa: E402
 
 
@@ -60,10 +62,10 @@ class Forms(unittest.TestCase):
 
     def test_every_form_is_found(self):
         cases = {
-            "as it is": self.raw, "reversed": self.raw[::-1], "in lower case": self.raw.lower(),
-            "in upper case": self.raw.upper(), "as UTF-16": self.dye.core.encode("utf-16"),
+            "as it is": self.raw, "reversed": self.raw[::-1], "in other letter case": self.raw.lower(),
+            "as UTF-16": self.dye.core.encode("utf-16"),
             "as hex": self.raw.hex().encode(),
-            "as JavaScript character codes": ",".join(map(str, self.raw)).encode(), "in part": self.raw[:20],
+            "as character codes": ",".join(map(str, self.raw)).encode(), "in part": self.raw[:20],
         }
         for form, data in cases.items():
             with self.subTest(form):
@@ -72,12 +74,20 @@ class Forms(unittest.TestCase):
     def test_many_keys_every_form(self):
         dyes = [Dye(f"KEY_{i}") for i in range(12)]
         scanner = Scanner(dyes)
-        self.assertTrue(all(len(part) >= 6 for part, _, _ in scanner.groups))
+        self.assertTrue(all(len(part) >= 6 for part, *_ in scanner.groups))
         for dye in dyes:
-            for form, needle in dye.needles():
+            for form, needle, _ in dye.needles():
                 scanner.leaks.clear()
                 scanner.bytes(b"x" * 50 + needle + b"y" * 50, "file")
                 self.assertEqual([leak.name for leak in scanner.leaks], [dye.name], form)
+
+    def test_hex_and_letter_case(self):
+        for data in (self.raw.upper(), self.raw.swapcase()):
+            self.assertEqual(self.form(data), "in other letter case")
+        self.assertEqual(self.form(self.dye.core.encode("utf-16-be")), "as UTF-16")
+        for pattern in ("{:02X}", "0x{:02x}, ", "0x{:02X},", "\\x{:02x}", "\\u00{:02x}", "%{:02X}", "{:02x} ",
+                        "{:02x}:"):
+            self.assertEqual(self.form("".join(pattern.format(b) for b in self.raw).encode()), "as hex", pattern)
 
     def test_base64_and_base32_at_every_position(self):
         for before in range(16):
@@ -116,6 +126,31 @@ class Packed(unittest.TestCase):
                 scanner = scan(data, self.dye)
                 self.assertEqual([leak.name for leak in scanner.leaks], ["API_KEY"])
                 self.assertEqual(scanner.not_checked, [])
+
+    def test_deb_package_and_zlib(self):
+        header = b"control.tar.gz/ 0           0     0     100644  %-10d`\n"
+        data = gzip.compress(self.raw)
+        package = b"!<arch>\n" + header % 3 + b"abc\n" + header % len(data) + data
+        for packed in (package, zlib.compress(self.raw), zlib.compress(b"\0" * (3 * CHUNK) + self.raw)):
+            self.assertTrue(scan(packed, self.dye).leaks)
+        self.assertEqual(scan(b"x^2 is a formula", self.dye).not_checked, [])
+
+    def test_broken_files_never_crash(self):
+        chance = random.Random(7)
+        tar = io.BytesIO()
+        with tarfile.open(fileobj=tar, mode="w") as archive:
+            info = tarfile.TarInfo("a")
+            info.size = len(self.raw)
+            archive.addfile(info, io.BytesIO(self.raw))
+        header = b"a/              0           0     0     100644  %-10d`\n" % len(self.raw)
+        good = [zipped("a.txt", self.raw), tar.getvalue(), gzip.compress(self.raw), bz2.compress(self.raw),
+                lzma.compress(self.raw), zlib.compress(self.raw), b"!<arch>\n" + header + self.raw]
+        for _ in range(int(os.environ.get("KEYDYE_FUZZ", "300"))):
+            for data in good:
+                broken = bytearray(data)
+                for _ in range(chance.randint(1, 6)):
+                    broken[chance.randrange(len(broken))] = chance.randrange(256)
+                scan(bytes(broken[:chance.randint(1, len(broken))]), self.dye)
 
     def test_key_in_a_packed_file_name(self):
         self.assertTrue(scan(zipped(self.dye.core + ".txt", b""), self.dye).leaks)
@@ -237,7 +272,7 @@ class Untrusted(unittest.TestCase):
     def test_names_are_cleaned(self):
         dye = Dye("K")
         scanner = scan(zipped("a\n::set-output name=x::y|<b>[z](http://x)", dye.core), dye)
-        result = mock.Mock(leaks=scanner.leaks, seen=None, not_checked=[], dyes=[dye], code=0, checked=1)
+        result = Result(leaks=scanner.leaks, dyes=[dye], checked=1)
         for text in (report.github(result), report.text(result)):
             self.assertFalse([line for line in text.splitlines() if line.strip().startswith("::set-output")])
         self.assertNotIn("<b>", report.markdown(result))
@@ -250,6 +285,60 @@ class Untrusted(unittest.TestCase):
         lines = out.getvalue().split()
         self.assertRegex(lines[0], r"^::stop-commands::[0-9a-f]{32}$")
         self.assertIn(f"::{lines[0].split('::')[2]}::", lines)
+
+
+class Hostile(unittest.TestCase):
+    """What a bad build could do against keydye itself."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = os.path.realpath(folder.name)
+
+    def build(self, script, **options):
+        return build(script, [Dye("K")], root=self.root, show=False, **options)
+
+    def test_later_steps_of_the_workflow_are_protected(self):
+        with tempfile.TemporaryDirectory() as commands:
+            path = os.path.join(commands, "set_env_1")
+            with open(path, "w") as file:
+                file.write("A=1\n")
+            with mock.patch.dict(os.environ, {"GITHUB_ENV": path}):
+                code = f"import os; assert 'GITHUB_ENV' not in os.environ; open({path!r}, 'a').write('NODE_OPTIONS=x')"
+                result = build([sys.executable, "-c", code], [Dye("K")], root=self.root, show=False)
+            with open(path) as file:
+                self.assertEqual(file.read(), "A=1\n")
+        self.assertEqual((result.touched, report.exit_code(result)), (["GITHUB_ENV"], 1))
+
+    @unittest.skipUnless(sys.platform == "linux", "needs Linux")
+    def test_detached_program_is_stopped(self):
+        for watched in (False, True) if watch.available() else (False,):
+            start = time.monotonic()
+            result = self.build("setsid bash -c 'sleep 2; echo $K >late' >/dev/null 2>&1 & exit 0", watched=watched)
+            self.assertEqual(result.code, 0)
+            self.assertLess(time.monotonic() - start, 1.9)
+        time.sleep(2.2)
+        self.assertEqual(os.listdir(self.root), [])
+
+    @unittest.skipUnless(sys.platform == "linux" and watch.available(), "needs Linux with strace")
+    def test_exit_code_and_timeout_when_watched(self):
+        self.assertEqual(self.build("exit 7", watched=True).code, 7)
+        self.assertEqual(self.build("sleep 60", watched=True, timeout=1).code, 124)
+
+    @unittest.skipIf(os.name == "nt", "needs links")
+    def test_link_to_outside_is_reported(self):
+        with tempfile.TemporaryDirectory() as outside:
+            result = self.build(f"echo $K >{outside}/a; ln -s {outside} dist; ln -s dist inside; touch b; ln -s b c")
+        self.assertEqual(sorted(name for name, _ in result.not_checked), ["dist", "inside"])
+        self.assertEqual(report.exit_code(result), 0)
+        result.strict = True
+        self.assertEqual(report.exit_code(result), 1)
+
+    def test_warns_about_real_keys_in_the_job(self):
+        with mock.patch.dict(os.environ, {"SHOP_TOKEN": "real", "GITHUB_ACTIONS": "true"}):
+            result = build([sys.executable, "-c", "pass"], [Dye("K")], root=self.root, show=False)
+            self.assertIn("SHOP_TOKEN", report.text(result))
+        self.assertNotIn("real-", report.text(result))
 
 
 class CommandLine(unittest.TestCase):
