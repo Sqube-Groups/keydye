@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -165,27 +166,75 @@ class RunnerFiles:
         self.before = {}
         for name in RUNNER_FILES:
             path = os.environ.get(name)
-            if path and os.path.isfile(path):
-                self.before[name] = (path, self._read(path))
+            state = self._read(path) if path else None
+            if state is not None:
+                self.before[name] = (path, *state)
 
     @staticmethod
-    def _read(path):
+    def _read(path, expected_size=None, expected_identity=None):
         try:
-            with open(path, "rb") as file:
-                return None if os.path.islink(path) else file.read()
-        except OSError:
+            before = os.lstat(path)
+            size = before.st_size if expected_size is None else expected_size
+            identity = (before.st_dev, before.st_ino)
+            if (not stat.S_ISREG(before.st_mode) or before.st_size != size
+                    or expected_identity is not None and identity != expected_identity):
+                return None
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+            flags |= getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(path, flags)
+            try:
+                opened = os.fstat(descriptor)
+                if (not stat.S_ISREG(opened.st_mode) or opened.st_size != size
+                        or not os.path.samestat(before, opened)):
+                    return None
+                with os.fdopen(descriptor, "rb", closefd=False) as file:
+                    text = file.read(size + 1)
+                return (text, identity) if len(text) == size else None
+            finally:
+                os.close(descriptor)
+        except (OSError, OverflowError):
             return None
+
+    @staticmethod
+    def _restore(path, text):
+        directory = os.path.dirname(path) or os.curdir
+        descriptor, replacement = tempfile.mkstemp(prefix=".keydye-", dir=directory)
+        try:
+            file = os.fdopen(descriptor, "wb")
+            descriptor = None
+            with file:
+                file.write(text)
+            try:
+                os.replace(replacement, path)
+            except OSError:
+                if not stat.S_ISDIR(os.lstat(path).st_mode):
+                    raise
+                quarantine = tempfile.mkdtemp(prefix=".keydye-", dir=directory)
+                displaced = os.path.join(quarantine, "replaced")
+                os.replace(path, displaced)
+                try:
+                    os.replace(replacement, path)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.replace(displaced, path)
+                    raise
+                with contextlib.suppress(OSError):
+                    os.rmdir(displaced)
+                with contextlib.suppress(OSError):
+                    os.rmdir(quarantine)
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(replacement)
 
     def restore(self):
         """Undo what the build did, and return the names of the files it touched."""
         touched = []
-        for name, (path, text) in self.before.items():
-            if self._read(path) != text:
+        for name, (path, text, identity) in self.before.items():
+            if self._read(path, len(text), identity) != (text, identity):
                 touched.append(name)
-                with contextlib.suppress(FileNotFoundError):
-                    os.remove(path)
-                with open(path, "wb") as file:
-                    file.write(text or b"")
+                self._restore(path, text)
         return touched
 
 
