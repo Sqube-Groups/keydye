@@ -6,6 +6,8 @@ import json
 import lzma
 import os
 import random
+import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -24,7 +26,7 @@ import action  # noqa: E402
 from keydye import report, watch  # noqa: E402
 from keydye.cli import main  # noqa: E402
 from keydye.dye import Dye, looks_sensitive, names_in_env_file  # noqa: E402
-from keydye.run import Result, Stop, build  # noqa: E402
+from keydye.run import Result, RunnerFiles, Stop, build  # noqa: E402
 from keydye.scan import CHUNK, Scanner, ignored  # noqa: E402
 
 
@@ -309,6 +311,70 @@ class Hostile(unittest.TestCase):
             with open(path) as file:
                 self.assertEqual(file.read(), "A=1\n")
         self.assertEqual((result.touched, report.exit_code(result)), (["GITHUB_ENV"], 1))
+
+    def test_unchanged_runner_file_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as commands:
+            path = os.path.join(commands, "set_env_1")
+            with open(path, "wb") as file:
+                file.write(b"A=1\n")
+            with mock.patch.dict(os.environ, {"GITHUB_ENV": path}, clear=True):
+                runner_files = RunnerFiles()
+            identity = os.stat(path).st_ino
+            self.assertEqual(runner_files.restore(), [])
+            self.assertEqual(os.stat(path).st_ino, identity)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(socket, "AF_UNIX"), "needs POSIX special files")
+    def test_unexpected_runner_files_are_restored_without_being_read(self):
+        original = b"A=1\n"
+
+        def regular(path, text=original):
+            with open(path, "wb") as file:
+                file.write(text)
+
+        def directory(path):
+            os.mkdir(path)
+            regular(os.path.join(path, "untrusted"), b"x")
+
+        def symlink(path):
+            regular(path + "-target", b"outside")
+            os.symlink(path + "-target", path)
+
+        def unix_socket(path):
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(path)
+            return listener
+
+        for kind, replace in {
+            "missing file": lambda path: None,
+            "same-content regular file": regular,
+            "oversized regular file": lambda path: regular(path, original + b"x" * 1_000_000),
+            "symlink": symlink,
+            "FIFO": os.mkfifo,
+            "directory": directory,
+            "socket": unix_socket,
+        }.items():
+            with self.subTest(kind), tempfile.TemporaryDirectory() as commands:
+                path = os.path.join(commands, "set_env_1")
+                regular(path)
+                with mock.patch.dict(os.environ, {"GITHUB_ENV": path}, clear=True):
+                    runner_files = RunnerFiles()
+                os.remove(path)
+                resource = replace(path)
+                try:
+                    _, text, identity = runner_files.before["GITHUB_ENV"]
+                    with mock.patch("keydye.run.os.open") as opened:
+                        self.assertIsNone(runner_files._read(path, len(text), identity))
+                    opened.assert_not_called()
+                    self.assertEqual(runner_files.restore(), ["GITHUB_ENV"])
+                    self.assertTrue(stat.S_ISREG(os.lstat(path).st_mode))
+                    with open(path, "rb") as file:
+                        self.assertEqual(file.read(), original)
+                    if kind == "symlink":
+                        with open(path + "-target", "rb") as file:
+                            self.assertEqual(file.read(), b"outside")
+                finally:
+                    if resource is not None:
+                        resource.close()
 
     @unittest.skipUnless(sys.platform == "linux", "needs Linux")
     def test_detached_program_is_stopped(self):
