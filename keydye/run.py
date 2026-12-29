@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 from . import processes, watch
 from .dye import Dye, looks_sensitive
-from .scan import IGNORED, LINK, Scanner, snapshot
+from .scan import IGNORED, LINK, Scanner, TooBig, snapshot
 
 # With these files a build could change the later steps of a GitHub workflow.
 RUNNER_FILES = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
@@ -98,7 +98,11 @@ def build(command, dyes, root=".", outputs=(), ignore=(), keep=(), images=(), wa
             if after[name][0] == LINK:
                 scanner.not_checked.append((name, "is a link to a place that is not searched"))
             elif not path.startswith(temporary + os.sep):
-                scanner.name(name, "the project")
+                try:
+                    scanner.name(name, "the project")
+                except TooBig:
+                    scanner.not_checked.append((name, "scan byte limit exceeded"))
+                    continue
                 scanner.file(path, name)
         for image in images:
             _image(scanner, image, temporary)
