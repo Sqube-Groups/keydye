@@ -14,7 +14,8 @@ from dataclasses import dataclass
 
 CHUNK = 1 << 20
 MAX_DEPTH = 6
-MAX_UNPACKED = 4 << 30  # in total, so that a zip bomb can't fill the machine
+MAX_SCANNED = 4 << 30  # in total, across files and unpacked contents
+MAX_UNPACKED = MAX_SCANNED  # the old name is kept for callers that set a smaller test limit
 LINK = "link"
 KEEP_IN_MEMORY = 64 << 20
 IGNORED = ("node_modules", ".venv", "venv", ".git/objects")
@@ -70,7 +71,7 @@ def shared(needles):
 
 
 class Scanner:
-    def __init__(self, dyes, max_unpacked=MAX_UNPACKED):
+    def __init__(self, dyes, max_unpacked=MAX_SCANNED):
         self.dyes = {dye.name: dye for dye in dyes}
         # One group per form. A group is searched only where the part that all its needles share was found.
         self.groups = []
@@ -87,18 +88,25 @@ class Scanner:
     def file(self, path, place):
         try:
             with open(path, "rb") as stream:
-                self.stream(stream, place, os.path.getsize(path))
+                self.stream(stream, place, os.fstat(stream.fileno()).st_size)
         except OSError as error:
             self.not_checked.append((place, error.strerror or "could not be read"))
 
     def bytes(self, data, place):
         self.stream(io.BytesIO(data), place, len(data))
 
-    def stream(self, stream, place, size=0, depth=0):
+    def stream(self, stream, place, size=None, depth=0):
         """Search a seekable stream and everything packed in it."""
         self.checked += 1
+        if size is not None and size > self.left:
+            self.not_checked.append((place, "scan byte limit exceeded"))
+            return
         before = len(self.leaks)
-        self._search(stream, place)
+        try:
+            self._search(stream, place)
+        except TooBig:
+            self.not_checked.append((place, "scan byte limit exceeded"))
+            return
         outside = len(self.leaks)
         stream.seek(0)
         head = stream.read(6)
@@ -179,13 +187,14 @@ class Scanner:
     def _inner(self, inner, place, depth):
         """Copy a packed file out, counting real bytes: the size in the archive can be a lie."""
         with tempfile.SpooledTemporaryFile(max_size=KEEP_IN_MEMORY) as copy:
-            while chunk := inner.read(CHUNK):
-                self.left -= len(chunk)
-                if self.left < 0:
+            size = 0
+            while chunk := inner.read(min(CHUNK, self.left - size + 1)):
+                size += len(chunk)
+                if size > self.left:
                     raise TooBig
                 copy.write(chunk)
             copy.seek(0)
-            self.stream(copy, place, depth=depth + 1)
+            self.stream(copy, place, size=size, depth=depth + 1)
 
     def name(self, name, place):
         self._search(io.BytesIO(name.encode("utf-8", "surrogateescape")), f"{place} (a file name)", lines=False)
@@ -193,7 +202,7 @@ class Scanner:
     def _search(self, stream, place, lines=True):
         found = {}  # name: (form, line). A whole key is worth more than a part of it.
         tail, line, binary = b"", 1, False
-        while chunk := stream.read(CHUNK):
+        while chunk := self._read(stream):
             binary = binary or b"\0" in chunk[:8192]
             window = tail + chunk
             lower = window.lower()
@@ -212,6 +221,15 @@ class Scanner:
             line += window.count(b"\n", 0, len(window) - len(tail))
         for name, (form, where) in found.items():
             self.leaks.append(Leak(name, form, place, where, self.dyes[name].allowed))
+
+    def _read(self, stream):
+        """Read no more than the aggregate search budget, plus one byte to detect overflow."""
+        chunk = stream.read(min(CHUNK, self.left + 1))
+        if len(chunk) > self.left:
+            self.left = 0
+            raise TooBig
+        self.left -= len(chunk)
+        return chunk
 
 
 def ignored(relative, patterns):

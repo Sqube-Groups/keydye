@@ -112,6 +112,39 @@ class Forms(unittest.TestCase):
         self.assertEqual(scan(os.urandom(200_000) + b"API_KEY", self.dye).leaks, [])
 
 
+class Limits(unittest.TestCase):
+    def setUp(self):
+        self.dye = Dye("API_KEY")
+        self.raw = self.dye.core.encode()
+
+    def test_file_size_is_checked_before_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "sparse")
+            with open(path, "wb") as file:
+                file.truncate(10_000)
+            scanner = Scanner([self.dye], max_unpacked=100)
+            scanner.file(path, "sparse")
+        self.assertEqual(scanner.not_checked, [("sparse", "scan byte limit exceeded")])
+        self.assertEqual(scanner.left, 100)
+
+    def test_scan_budget_is_aggregate(self):
+        scanner = Scanner([self.dye], max_unpacked=10)
+        scanner.bytes(b"a" * 6, "first")
+        scanner.bytes(b"b" * 5, "second")
+        self.assertEqual(scanner.not_checked, [("second", "scan byte limit exceeded")])
+
+    def test_stream_growth_cannot_bypass_budget(self):
+        scanner = Scanner([self.dye], max_unpacked=10)
+        scanner.stream(io.BytesIO(b"x" * 11), "growing", size=1)
+        self.assertEqual(scanner.not_checked, [("growing", "scan byte limit exceeded")])
+
+    def test_file_at_limit_is_fully_searched(self):
+        data = b"x" * 20 + self.raw
+        scanner = scan(data, self.dye, max_unpacked=len(data))
+        self.assertEqual([leak.name for leak in scanner.leaks], ["API_KEY"])
+        self.assertEqual(scanner.not_checked, [])
+
+
 class Packed(unittest.TestCase):
     def setUp(self):
         self.dye = Dye("API_KEY")
@@ -333,6 +366,16 @@ class Hostile(unittest.TestCase):
         self.assertEqual(report.exit_code(result), 0)
         result.strict = True
         self.assertEqual(report.exit_code(result), 1)
+
+    def test_sparse_changed_and_selected_outputs_are_reported(self):
+        code = "with open('sparse', 'wb') as file: file.truncate(10_000)"
+        for outputs in ((), ("sparse",)):
+            with self.subTest(outputs=outputs), mock.patch(
+                    "keydye.run.Scanner", side_effect=lambda dyes: Scanner(dyes, max_unpacked=100)):
+                result = self.build(code, outputs=outputs)
+            self.assertEqual(result.not_checked, [("sparse", "scan byte limit exceeded")])
+            result.strict = True
+            self.assertEqual(report.exit_code(result), 1)
 
     def test_warns_about_real_keys_in_the_job(self):
         with mock.patch.dict(os.environ, {"SHOP_TOKEN": "real", "GITHUB_ACTIONS": "true"}):
